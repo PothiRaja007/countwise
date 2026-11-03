@@ -163,7 +163,7 @@ export default function PlannerPanel({ debts, infoByDebt, today, paymentsReady }
               </div>
 
               {result && (result.status === 'invalid' || result.status === 'refused' || result.status === 'failed') && (
-                <p className="text-sm text-badText" role="alert" data-testid="planner-message">{result.message}</p>
+                <p className="text-sm text-badText break-words [overflow-wrap:anywhere]" role="alert" data-testid="planner-message">{result.message}</p>
               )}
 
               {/* Scenario switcher (display only: it chooses which already-calculated scenario is shown) */}

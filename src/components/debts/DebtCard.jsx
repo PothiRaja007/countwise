@@ -117,16 +117,16 @@ export default function DebtCard({ debt, payments = null, today, onEdit, onClose
       {/* Level 1: who it is and its status */}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className={`font-display text-base font-semibold tracking-tight truncate ${closed ? T : 'text-ink dark:text-offwhite'}`}>{debt.name}</h3>
+          <h3 className={`font-display text-base font-semibold tracking-tight break-words [overflow-wrap:anywhere] ${closed ? T : 'text-ink dark:text-offwhite'}`}>{debt.name}</h3>
           <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
             <span className={`text-xs font-medium border border-line dark:border-lineDark rounded-full px-2 ${T}`}>{kindLabel(debt.kind)}</span>
-            {debt.lender && <span className={`text-xs ${T}`}>{debt.lender}</span>}
+            {debt.lender && <span className={`text-xs min-w-0 max-w-full [overflow-wrap:anywhere] ${T}`}>{debt.lender}</span>}
           </div>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
           {cleared && <span className="text-xs font-semibold rounded-full px-2 py-0.5 bg-good/15 text-goodText">Cleared</span>}
           {showEstimateBadge && <span className="text-xs font-semibold rounded-full px-2 py-0.5 bg-gold/20 text-brown dark:text-gold">Estimate</span>}
-          {closed && <span className={`text-xs font-semibold rounded-full px-2 py-0.5 bg-line dark:bg-lineDark ${T}`}>Closed</span>}
+          {closed && <span className={`text-xs font-semibold rounded-full px-2 py-0.5 bg-line dark:bg-lineDark text-ink dark:text-offwhite`}>Closed</span>}
         </div>
       </div>
 
