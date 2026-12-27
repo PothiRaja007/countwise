@@ -4,17 +4,20 @@ import Modal from '../ui/Modal.jsx'
 import Button from '../ui/Button.jsx'
 import Input from '../ui/Input.jsx'
 import Select from '../ui/Select.jsx'
-import { KINDS, EMPTY_FORM, validateDebtForm, openingFiguresChanged, todayISO } from '../../lib/debtForm.js'
+import { KINDS, EMPTY_FORM, validateDebtForm, openingFiguresChanged, todayISO, interestCoverageCheck } from '../../lib/debtForm.js'
+import { monthlyInterest } from '../../lib/debtPlanner.js'
+import { formatCurrency } from '../../lib/format.js'
 
 const FIELD = 'w-full bg-paper dark:bg-charcoal rounded-lg px-3 py-2 text-sm'
 
-function Field({ id, label, hint, error, children }) {
+function Field({ id, label, hint, error, note, children }) {
   return (
     <div>
       <label htmlFor={id} className="block text-xs font-medium text-muted dark:text-mutedDark mb-1">{label}</label>
       {children}
       {hint && !error && <p className="text-xs text-muted dark:text-mutedDark mt-1">{hint}</p>}
       {error && <p className="text-xs text-badText mt-1" role="alert">{error}</p>}
+      {note}
     </div>
   )
 }
@@ -28,6 +31,7 @@ export default function DebtFormModal({ title, submitLabel, initial = EMPTY_FORM
   const [formError, setFormError] = useState(null)
   const [pending, setPending] = useState(null) // validated values waiting for the user's confirmation
   const inFlight = useRef(false)
+  const coverage = interestCoverageCheck(f) // D12: a note only; it never blocks or changes anything
 
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }))
   const setKind = (e) => {
@@ -119,7 +123,15 @@ export default function DebtFormModal({ title, submitLabel, initial = EMPTY_FORM
                   disabled={f.kind === 'interest_free'} className={`${FIELD} font-mono`}
                 />
               </Field>
-              <Field id="debt-payment" label="Monthly payment (optional)" hint="Up to 2 decimals." error={errors.monthlyPayment}>
+              <Field
+                id="debt-payment" label="Monthly payment (optional)" hint="Up to 2 decimals." error={errors.monthlyPayment}
+                note={coverage.warn && (
+                  <p data-testid="debt-interest-warning" role="status" className="text-xs text-ink dark:text-offwhite bg-paper dark:bg-charcoal rounded-lg px-3 py-2 mt-2">
+                    Your monthly payment (<span className="font-mono">{formatCurrency(coverage.payment)}</span>) is not above the estimated monthly interest (<span className="font-mono">{formatCurrency(monthlyInterest(coverage.principal, coverage.ratePct))}</span>), so the principal may not go down.
+                    This is a CountWise estimate on the principal only; your lender may calculate differently. You can still save.
+                  </p>
+                )}
+              >
                 <Input id="debt-payment" inputMode="decimal" value={f.monthlyPayment} onChange={set('monthlyPayment')} className={`${FIELD} font-mono`} />
               </Field>
               <Field id="debt-months" label="Months remaining (optional)" hint="As on the date above. It is not counted down." error={errors.remainingMonths}>

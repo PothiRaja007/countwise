@@ -125,6 +125,27 @@ export function validateDebtForm(fields, today) {
   }
 }
 
+/**
+ * D12 - interest coverage note for the Add / Edit form. INFORMATIONAL ONLY: it never blocks a save and never changes a value.
+ * Is the typed monthly payment NOT above one month of interest on the typed principal (payment <= interest)?
+ * The yes/no comes from the engine itself (buildSchedule's 'payment-not-above-interest', the same rule the saved card and the
+ * Planner's refusal use), so equality warns: the principal does not go down. The principal only is used; unpaid interest is not.
+ * Invalid or missing input never warns (the field errors say what is wrong). Applies to every kind with a rate above 0.
+ * Returns { warn: false } or { warn: true, principal, ratePct, payment } (numbers). The screen shows the interest amount with
+ * debtPlanner.monthlyInterest (not imported here: debtPlanner imports this file).
+ */
+export function interestCoverageCheck(fields) {
+  const NO = { warn: false }
+  const f = { ...EMPTY_FORM, ...(fields || {}) }
+  if (!KINDS.some((k) => k.value === f.kind) || f.kind === 'interest_free') return NO
+  const principalText = s(f.principal), rateText = s(f.ratePct), payText = s(f.monthlyPayment)
+  if (!MONEY_RE.test(principalText) || !MONEY_RE.test(rateText) || !MONEY_RE.test(payText)) return NO
+  const principal = Number(principalText), ratePct = Number(rateText), payment = Number(payText)
+  if (!(principal > 0) || principal > MAX_MONEY || !(ratePct > 0) || ratePct > 100 || !(payment > 0) || payment > MAX_MONEY) return NO
+  const sc = buildSchedule({ principal, annualRatePct: ratePct, payment })
+  return sc.ok && sc.reason === 'payment-not-above-interest' ? { warn: true, principal, ratePct, payment } : NO
+}
+
 /** A stored row, as the text a form shows. */
 export function rowToForm(row) {
   const t = (v) => (v == null ? '' : String(v))
