@@ -17,6 +17,7 @@ CountWise is a personal finance tracker built around a single idea: money should
 - **Learning ROI & Behavior Score** — lightweight, non-financial insight features that reflect on habits without moralizing about them.
 - **Life-stage awareness** — the app adapts to whether you're a student or employed, without ever losing the student-first identity for people who don't need the extra features.
 - **CTC Explorer, Salary, PF/Pension** — for employed users: a plain-language breakdown of what a CTC offer actually means, a place to log real salary structures, and a PF/EPF/EPS calculator that always cites the statutory rate and effective date it used — never a silently stale number.
+- **Debts** — record a loan, interest-free loan or credit card, link the expense transactions that were payments, and see calculated figures, indicators and a repayment planner. All figures are estimates from your own numbers: not a lender statement and not financial advice (see the Debt Module section).
 
 ## Why the financial logic is more careful than it looks
 
@@ -68,6 +69,31 @@ The full write-up is in the consolidated project report (phases P0 to P15).
 
 ---
 
+## The Debt Module
+
+The Debts page tracks money owed. It is deliberately modest: it never claims to know your lender's balance.
+
+**What you can do**
+- Add a debt (term loan, interest-free loan or credit card) with *opening figures* on a date you choose: principal, unpaid interest, annual rate, monthly payment, months remaining.
+- See a one-line **EMI estimate** on the form for loans, with a "Use this EMI" button that fills the payment field only when you click it.
+- Link existing **expense transactions** as payments. A link is a pointer to a transaction you already recorded, so nothing is entered twice and your income, expense and balance figures never change because of a link.
+- See **calculated figures** (the opening figures replayed month by month with your linked payments), **indicators** (total owed, monthly required payments, payment burden against recent income, interest paid to date, repayment progress) and a **Planner** that compares *avalanche* (highest rate first) and *snowball* (smallest balance first) for a monthly budget.
+- Export debts and linked payments as CSV (cells that could run as spreadsheet formulas are neutralised).
+
+**How it is kept honest**
+- **Opening figures are snapshots.** They are never aged forward on their own. Anything calculated from them is labelled *calculated*, and totals that mix both kinds say so on screen ("mixed basis").
+- **Estimates are marked.** Credit-card figures are estimates, the EMI is a CountWise estimate that excludes unpaid interest, and every figure carries "Not a lender statement".
+- **The Planner is calculation only.** It refuses when the budget cannot cover the required payments (and states the shortfall) or when a saved payment would never pay a debt off. It never writes to the database.
+- **Integer arithmetic.** The engine works in whole paise, so rounding is exact and repeatable. The EMI shown on the form is checked against an independent all-integer calculation over hundreds of cases.
+- **No advice.** The module shows numbers and what they mean. It does not tell anyone what to do with their money.
+
+**How it was checked**
+- Unit tests for the engine, planner, indicators, form rules and CSV export, run in three time zones.
+- A browser suite (Playwright) covering the Debts journeys on desktop and phone, in light and dark mode. It runs against an in-memory stand-in for Supabase, not a real database (see Known limitations).
+- The live Supabase schema was checked read-only against the migration files: tables, row-level-security policies (own rows, signed-in users only), constraints, indexes and the trigger that lets only expense transactions be linked.
+
+Built with AI assistance (Claude), in small reviewed stages: investigation, written handoff, approval, build, verification, report. I made the product decisions, reviewed every stage, and ran the git, deployment and database steps myself.
+
 ## Tech stack
 
 - **Frontend:** React + Vite + Tailwind CSS
@@ -110,6 +136,9 @@ You'll need your own Supabase project — see `supabase/schema.sql` for the full
 - **Accessibility:** automated checks (axe-core) pass with 0 violations on 12 pages in light and dark. Keyboard and screen-reader walkthroughs are manual sign-off items.
 - **Password strength:** leaked-password protection requires the Supabase Pro plan and is not enabled on the free tier. This is an accepted trade-off for a project with no real users and a no-cost stack.
 - **Pension:** there is no pension-paid record in the data model, so pension answers are always shown as estimates.
+- **Debts, estimates:** figures come from the numbers you enter and the payments you link. Interest is calculated monthly on the principal; fees, penalties and floating-rate changes are not included. The EMI estimate is rounded to the paisa, so paying exactly that amount can take one extra month.
+- **Debts, testing:** browser tests use an in-memory stand-in for Supabase, so real row-level security under two different users has not been tested end to end. The live schema and policies were verified by read-only queries only.
+- **Debts, Planner:** if a saved monthly payment does not cover one month of interest, the Planner refuses and names the debt instead of showing a plan.
 
 ## What's next
 
