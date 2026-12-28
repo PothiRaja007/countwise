@@ -4,7 +4,7 @@ import Modal from '../ui/Modal.jsx'
 import Button from '../ui/Button.jsx'
 import Input from '../ui/Input.jsx'
 import Select from '../ui/Select.jsx'
-import { KINDS, EMPTY_FORM, validateDebtForm, openingFiguresChanged, todayISO, interestCoverageCheck } from '../../lib/debtForm.js'
+import { KINDS, EMPTY_FORM, validateDebtForm, openingFiguresChanged, todayISO, interestCoverageCheck, emiEstimate } from '../../lib/debtForm.js'
 import { monthlyInterest } from '../../lib/debtPlanner.js'
 import { formatCurrency } from '../../lib/format.js'
 
@@ -32,6 +32,7 @@ export default function DebtFormModal({ title, submitLabel, initial = EMPTY_FORM
   const [pending, setPending] = useState(null) // validated values waiting for the user's confirmation
   const inFlight = useRef(false)
   const coverage = interestCoverageCheck(f) // D12: a note only; it never blocks or changes anything
+  const emi = emiEstimate(f) // D13: a display line only; only the button below ever copies it into the payment field
 
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }))
   const setKind = (e) => {
@@ -134,7 +135,25 @@ export default function DebtFormModal({ title, submitLabel, initial = EMPTY_FORM
               >
                 <Input id="debt-payment" inputMode="decimal" value={f.monthlyPayment} onChange={set('monthlyPayment')} className={`${FIELD} font-mono`} />
               </Field>
-              <Field id="debt-months" label="Months remaining (optional)" hint="As on the date above. It is not counted down." error={errors.remainingMonths}>
+              <Field
+                id="debt-months" label="Months remaining (optional)" hint="As on the date above. It is not counted down." error={errors.remainingMonths}
+                note={emi.show && (
+                  <div data-testid="debt-emi-estimate" role="status" className="text-xs text-ink dark:text-offwhite bg-paper dark:bg-charcoal rounded-lg px-3 py-2 mt-2">
+                    <p>
+                      Estimated EMI for the principal, rate and months above: <span className="font-mono">{formatCurrency(emi.emi)}</span> a month.
+                      Based on the principal only; unpaid interest is not included. This is a CountWise estimate; your lender's EMI may differ.
+                    </p>
+                    {!emi.same && (
+                      <Button
+                        variant="text" data-testid="debt-use-emi" onClick={() => setF((prev) => ({ ...prev, monthlyPayment: emi.text }))}
+                        className="text-sm font-medium py-1 mt-2"
+                      >
+                        Use this EMI
+                      </Button>
+                    )}
+                  </div>
+                )}
+              >
                 <Input id="debt-months" inputMode="numeric" value={f.remainingMonths} onChange={set('remainingMonths')} className={`${FIELD} font-mono`} />
               </Field>
               <Field id="debt-due" label="Due day of the month (optional)" hint="1 to 31. In shorter months the last day is used." error={errors.dueDay}>

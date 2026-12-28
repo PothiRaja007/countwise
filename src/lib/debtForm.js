@@ -236,6 +236,34 @@ export function debtView(row) {
   return out
 }
 
+/**
+ * D13 - the EMI estimate shown on the debt form. DISPLAY ONLY: it reads the form's own principal, rate and months, calls the
+ * engine's computeEmi (no new maths) and returns what to show. It never writes, saves or changes a field.
+ *   { show: false }                                   nothing to show (bad or missing input, a credit card, or an EMI of 0)
+ *   { show: true, emi, text, same }                   emi in rupees, text = emi with 2 decimals (always a valid form amount),
+ *                                                     same = the payment field already holds exactly this amount
+ * Loan and interest-free only: a credit card has no fixed EMI. An interest-free debt always uses rate 0.
+ * Principal only: unpaid interest is not included. The EMI is rounded to the paisa, so paying exactly it can take one extra
+ * month with a tiny last payment: the wording must say "estimate".
+ */
+export function emiEstimate(fields) {
+  const NO = { show: false }
+  const f = { ...EMPTY_FORM, ...(fields || {}) }
+  if (f.kind !== 'term_loan' && f.kind !== 'interest_free') return NO
+  const principalText = s(f.principal), monthsText = s(f.remainingMonths)
+  const rateText = f.kind === 'interest_free' ? '0' : s(f.ratePct)
+  if (!MONEY_RE.test(principalText) || !MONEY_RE.test(rateText) || !INT_RE.test(monthsText)) return NO
+  const principal = Number(principalText), ratePct = Number(rateText), months = Number(monthsText)
+  if (!(principal > 0) || principal > MAX_MONEY || ratePct > 100 || months < 1 || months > 600) return NO
+  const e = computeEmi({ principal, annualRatePct: ratePct, months })
+  if (!e.ok || !Number.isFinite(e.emi) || !(e.emi > 0) || e.emi > MAX_MONEY) return NO
+  const text = e.emi.toFixed(2)
+  if (!MONEY_RE.test(text)) return NO
+  const payText = s(f.monthlyPayment)
+  const same = MONEY_RE.test(payText) && Number(payText) === Number(text)
+  return { show: true, emi: e.emi, text, same }
+}
+
 export function ordinal(n) {
   const v = n % 100
   if (v >= 11 && v <= 13) return `${n}th`
