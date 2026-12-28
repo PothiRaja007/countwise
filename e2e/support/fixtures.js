@@ -61,8 +61,17 @@ export const test = base.extend({
       },
       /** Move inside the app without reloading (so the in-memory database is kept). */
       async go(to) {
-        await page.evaluate((to) => { window.history.pushState({}, '', to); window.dispatchEvent(new PopStateEvent('popstate')) }, to)
-        await page.waitForTimeout(500)
+        // A route's page is downloaded on first use and React keeps the OLD page on screen until it arrives, so wait for the
+        // old page to leave the document (not a fixed time). Same path: the page stays, so there is nothing to wait for.
+        const oldPage = await page.evaluateHandle((to) => {
+          const changes = new URL(to, window.location.href).pathname !== window.location.pathname
+          const old = changes ? document.querySelector('main > div.flex-1 > *') || document.querySelector('#root > *') : null
+          window.history.pushState({}, '', to)
+          window.dispatchEvent(new PopStateEvent('popstate'))
+          return old
+        }, to)
+        await page.waitForFunction((old) => !old || !old.isConnected, oldPage)
+        await oldPage.dispose()
         await page.waitForFunction(() => !document.body.innerText.includes('Loading'))
       },
       /** Real balance of an account, from the transactions rows, with the app's own rule (goal contributions are NOT in it). */
