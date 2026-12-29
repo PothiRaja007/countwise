@@ -13,7 +13,10 @@
 // D12 (interest coverage note on the debt form) changed product code on purpose, display only: src/components/debts/DebtFormModal.jsx (the note) and src/lib/debtForm.js
 // (one added helper, interestCoverageCheck), plus the new test src/lib/debtInterestWarning.test.js. p26-src-manifest.json records that result.
 // D13 (EMI estimate on the debt form) changed product code on purpose, display only: src/components/debts/DebtFormModal.jsx (the line and the Use this EMI button) and src/lib/debtForm.js
-// (one added helper, emiEstimate), plus the new test src/lib/debtEmiEstimate.test.js. p27-src-manifest.json records that result and is what this test checks.
+// (one added helper, emiEstimate), plus the new test src/lib/debtEmiEstimate.test.js. p27-src-manifest.json records that result.
+// D14 (Planner rule C2: labelled scenarios when a saved payment does not cover one month of interest) changed product code on purpose, Planner layer only:
+// src/lib/debtPlanner.js and src/components/debts/PlannerPanel.jsx, plus the updated and new tests in src/lib/debtPlanner.test.js. The engine (src/lib/debtEngine.js) is unchanged.
+// p28-src-manifest.json records that result and is what this test checks.
 // (Line endings are ignored so a Windows checkout compares equal.) If a LATER phase changes product code on purpose,
 // add a new manifest in that phase and say so in its report.
 import { test, expect } from '@playwright/test'
@@ -23,7 +26,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const manifest = JSON.parse(readFileSync(path.join(root, 'e2e/support/p27-src-manifest.json'), 'utf8'))
+const manifest = JSON.parse(readFileSync(path.join(root, 'e2e/support/p28-src-manifest.json'), 'utf8'))
 
 function hashTree(dir, out = {}) {
   for (const name of readdirSync(path.join(root, dir)).sort()) {

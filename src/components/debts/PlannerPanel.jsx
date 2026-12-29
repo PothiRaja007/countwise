@@ -3,7 +3,7 @@ import Input from '../ui/Input.jsx'
 import Disclosure from './Disclosure.jsx'
 import { formatCurrency } from '../../lib/format.js'
 import { dateFromISO } from '../../lib/isoDate.js'
-import { COPY, MAX_PLAN_MONTHS, selectPlannerDebts, runPlanner, sumMinimums, monthAfter } from '../../lib/debtPlanner.js'
+import { COPY, MAX_PLAN_MONTHS, selectPlannerDebts, runPlanner, sumMinimums, monthAfter, liftLabel } from '../../lib/debtPlanner.js'
 
 const FIELD = 'w-full bg-paper dark:bg-charcoal rounded-lg px-3 py-2 text-sm font-mono'
 
@@ -37,6 +37,15 @@ function Stat({ label, testId, children, sub }) {
 function Scenario({ s, selected, savings, monthsSooner, warnings = [] }) {
   const showSaving = s.key !== 'baseline' && savings != null
   const visible = selected || warnings.length > 0
+  if (s.noPlan) {
+    // D14: the baseline is not calculated when a saved payment does not cover its interest. No date, no interest, no totals.
+    return (
+      <div className="min-w-0" hidden={!selected || undefined} data-testid={`scenario-${s.key}`}>
+        <h4 className="text-sm font-semibold text-ink dark:text-offwhite">{s.label}</h4>
+        <div className="mt-2 text-sm text-ink dark:text-offwhite" data-testid={`scenario-${s.key}-result`}>{s.text}</div>
+      </div>
+    )
+  }
   return (
     <div className="min-w-0" hidden={!visible || undefined} data-testid={`scenario-${s.key}`}>
       <div hidden={!selected || undefined}>
@@ -96,6 +105,7 @@ export default function PlannerPanel({ debts, infoByDebt, today, paymentsReady }
 
   const ok = result && result.status === 'ok'
   const sel = ok ? (result.scenarios.find((x) => x.key === chosen) || result.scenarios[0]) : null
+  const ranked = ok && !sel.noPlan // D14: no order, rank or "Cleared first" when the selected scenario is not calculated
   // The debts in the order the selected scenario clears them (display order only; nothing is recalculated here).
   const payoffOf = (id) => {
     const row = sel ? sel.perDebt.find((p) => p.id === id) : null
@@ -132,15 +142,17 @@ export default function PlannerPanel({ debts, infoByDebt, today, paymentsReady }
               {ok && (
                 <div className="grid gap-3 grid-cols-2 lg:grid-cols-4" data-testid="planner-overview">
                   <Stat label="Monthly budget" testId="planner-stat-budget">{formatCurrency(result.budget)}</Stat>
-                  <Stat label="Required payments" testId="planner-stat-required">{formatCurrency(minimums)}</Stat>
-                  <Stat label="Debt-free in" testId="planner-stat-months" sub={sel.paysOff ? sel.endLabel : undefined}>{sel.paysOff ? plural(sel.months, 'month') : 'Over 50 years'}</Stat>
-                  <Stat label="Total interest" testId="planner-stat-interest">{formatCurrency(sel.totalInterest)}</Stat>
+                  {result.lift
+                    ? <Stat label="Payments used" testId="planner-stat-required" sub={`Saved payments: ${formatCurrency(result.lift.savedMinimums)}`}>{formatCurrency(result.minimums)}</Stat>
+                    : <Stat label="Required payments" testId="planner-stat-required">{formatCurrency(minimums)}</Stat>}
+                  <Stat label="Debt-free in" testId="planner-stat-months" sub={sel.paysOff ? sel.endLabel : undefined}>{sel.noPlan ? 'Not at saved payments' : sel.paysOff ? plural(sel.months, 'month') : 'Over 50 years'}</Stat>
+                  <Stat label="Total interest" testId="planner-stat-interest">{sel.noPlan ? 'Not shown' : formatCurrency(sel.totalInterest)}</Stat>
                 </div>
               )}
               {ok && (
                 <p className="text-xs text-muted dark:text-mutedDark" data-testid="planner-summary">
                   Monthly budget <span className="font-mono">{formatCurrency(result.budget)}</span>
-                  {result.extra > 0 && <> ({formatCurrency(result.extra)} more than the required payments)</>}
+                  {result.extra > 0 && <> ({formatCurrency(result.extra)} more than the {result.lift ? 'payments used in these scenarios' : 'required payments'})</>}
                   {result.lump && <>, plus a one-time <span className="font-mono">{formatCurrency(result.lump.amount)}</span> in month {result.lump.month} ({monthAfter(today, result.lump.month)})</>}.
                   {' '}Figures shown for: {sel.label}.
                 </p>
@@ -150,7 +162,7 @@ export default function PlannerPanel({ debts, infoByDebt, today, paymentsReady }
               <div>
                 <h3 className="text-sm font-semibold text-ink dark:text-offwhite">{COPY.inputsHeading}</h3>
                 <div className="grid gap-3 sm:grid-cols-3 mt-2">
-                  <Field id="planner-budget" label={COPY.budgetLabel} hint={`${COPY.budgetHint} Required payments add up to ${formatCurrency(minimums)} a month.`}>
+                  <Field id="planner-budget" label={COPY.budgetLabel} hint={`${COPY.budgetHint} Required payments add up to ${formatCurrency(minimums)} a month.${result && result.lift ? ` These scenarios need a budget of at least ${formatCurrency(result.lift.liftedMinimums)}.` : ''}`}>
                     <Input id="planner-budget" data-testid="planner-budget" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder={String(minimums)} className={FIELD} />
                   </Field>
                   <Field id="planner-lump-amount" label={`${COPY.lumpHeading}: ${COPY.lumpAmountLabel}`} hint={COPY.lumpHint}>
@@ -169,6 +181,13 @@ export default function PlannerPanel({ debts, infoByDebt, today, paymentsReady }
               {/* Scenario switcher (display only: it chooses which already-calculated scenario is shown) */}
               {ok && (
                 <div data-testid="planner-results" aria-live="polite" className="space-y-3">
+                  {result.lift && (
+                    <div className="border border-line dark:border-lineDark rounded-lg p-3 space-y-1" role="note" data-testid="planner-lift-note">
+                      {result.lift.debts.map((i) => (
+                        <p key={i.id} className="text-xs text-ink dark:text-offwhite break-words [overflow-wrap:anywhere]" data-testid="planner-lift-item">{liftLabel(i)}</p>
+                      ))}
+                    </div>
+                  )}
                   <div className="inline-flex border border-line dark:border-lineDark rounded-lg overflow-hidden" role="group" aria-label="Scenario">
                     {result.scenarios.map((x) => (
                       <button
@@ -200,14 +219,14 @@ export default function PlannerPanel({ debts, infoByDebt, today, paymentsReady }
                   {rows.map(({ d, p }, n) => (
                     <li
                       key={d.id}
-                      className={`flex flex-wrap sm:flex-nowrap items-start gap-x-3 gap-y-1 rounded-lg border bg-surface dark:bg-charcoalSurface p-3 break-words ${ok && n === 0 ? 'border-gold border-l-4' : 'border-line dark:border-lineDark'}`}
+                      className={`flex flex-wrap sm:flex-nowrap items-start gap-x-3 gap-y-1 rounded-lg border bg-surface dark:bg-charcoalSurface p-3 break-words ${ranked && n === 0 ? 'border-gold border-l-4' : 'border-line dark:border-lineDark'}`}
                       data-testid="planner-debt"
                     >
-                      {ok && <span className={`shrink-0 w-6 h-6 rounded-full grid place-items-center text-xs font-semibold ${n === 0 ? 'bg-gold text-ink' : 'bg-line dark:bg-lineDark text-muted dark:text-mutedDark'}`} aria-hidden="true">{n + 1}</span>}
+                      {ranked && <span className={`shrink-0 w-6 h-6 rounded-full grid place-items-center text-xs font-semibold ${n === 0 ? 'bg-gold text-ink' : 'bg-line dark:bg-lineDark text-muted dark:text-mutedDark'}`} aria-hidden="true">{n + 1}</span>}
                       <div className="min-w-0 flex-1">
                         <div className="text-sm text-ink dark:text-offwhite">
                           <span className="font-medium">{d.name}</span>{d.estimate && <span className="text-xs text-muted dark:text-mutedDark"> ({COPY.estimateLabel})</span>}
-                          {ok && n === 0 && <span className="ml-2 text-xs font-semibold rounded-full px-2 py-0.5 bg-gold/20 text-brown dark:text-gold">Cleared first</span>}
+                          {ranked && n === 0 && <span className="ml-2 text-xs font-semibold rounded-full px-2 py-0.5 bg-gold/20 text-brown dark:text-gold">Cleared first</span>}
                         </div>
                         <div className="text-xs text-muted dark:text-mutedDark mt-0.5">
                           Starting principal <span className="font-mono">{formatCurrency(d.balance)}</span>{' '}
@@ -217,6 +236,7 @@ export default function PlannerPanel({ debts, infoByDebt, today, paymentsReady }
                               : `(opening principal on ${fmtDate(d.asOf)})`}
                           </span>
                           {' · '}monthly payment <span className="font-mono">{formatCurrency(d.minPayment)}</span> · {d.annualRatePct}% a year
+                          {ok && result.lift && result.lift.debts.some((i) => i.id === d.id) && <span data-testid="planner-lifted"> · scenarios use <span className="font-mono">{formatCurrency(result.lift.debts.find((i) => i.id === d.id).liftedPayment)}</span></span>}
                         </div>
                       </div>
                       {p && (

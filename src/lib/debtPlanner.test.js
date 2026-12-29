@@ -3,8 +3,10 @@
 // itself, this file carries its OWN month-by-month simulation (a different structure, written from the stated rules,
 // in BigInt paise) and compares every scenario with it, on fixed and on random debt sets. Plain node, no framework.
 import assert from 'node:assert'
+import fs from 'node:fs'
 import {
   COPY, MAX_PLAN_MONTHS, monthAfter, parseBudget, parseLump, selectPlannerDebts, runPlanner, sumMinimums, monthlyInterest, methodComparison, warningText,
+  paymentBelowInterest, liftedPayment, liftLabel, baselineLiftedText, liftRefusalMessage, liftNeedsBudgetMessage,
 } from './debtPlanner.js'
 import { comparePlans } from './debtEngine.js'
 import { computeDebtFigures, annotateLinks } from './debtPayments.js'
@@ -354,21 +356,187 @@ test('P26: a budget below the required payments is refused, saying by how much i
   assert.strictEqual(res.message, 'Your budget is ₹6,500.00 short of the required payments.')
   assert.ok(!('scenarios' in res))
 })
-test('P27: a payment that does not cover one month of interest is refused, naming the debt and the interest', () => {
+test('P27: a saved payment below one month of interest, with no budget typed, asks for a budget, naming the debt, the saved payment and the interest (D14 / rule C2)', () => {
   const res = runPlanner({ debts: [D('x', 'Slow loan', 100000, 12, 900)], today })
   assert.strictEqual(res.status, 'refused')
-  assert.strictEqual(res.reason, 'minimum-below-interest')
+  assert.strictEqual(res.reason, 'budget-needed-to-lift')
   assert.match(res.message, /Slow loan/)
-  assert.match(res.message, /₹900\.00/)
-  assert.match(res.message, /₹1,000\.00/)
-  assert.match(res.message, /would never pay off/)
+  assert.match(res.message, /saved ₹900\.00/)
+  assert.match(res.message, /monthly interest ₹1,000\.00, scenarios use ₹1,000\.01\)/)
+  assert.match(res.message, /at least ₹1,000\.01/)
+  assert.ok(!/never pay off/.test(res.message))
   assert.strictEqual(monthlyInterest(100000, 12), 1000)
   assert.strictEqual(monthlyInterest(101, 7), 0.59) // 58.92 paise rounds half-up to 59, not down to 58
+})
+test('P27b: the old engine refusal sentence is still produced if the engine itself refuses (a lying engine), and still names the debt', () => {
+  const lying = () => ({ ok: false, reason: 'minimum-below-interest', debtId: 'x' })
+  const res = runPlanner({ debts: [D('x', 'Slow loan', 100000, 12, 5000)], budgetText: '9000', today, engine: lying })
+  assert.strictEqual(res.status, 'refused')
+  assert.match(res.message, /Slow loan/)
+  assert.match(res.message, /would never pay off/)
 })
 test('P28: a payment exactly equal to the interest is refused too (it never reduces the debt)', () => {
   assert.strictEqual(runPlanner({ debts: [D('x', 'Edge', 100000, 12, 1000)], today }).status, 'refused')
   assert.strictEqual(runPlanner({ debts: [D('x', 'Edge', 100000, 12, 1000.01)], today }).status, 'ok')
 })
+
+// ---------- D14 (rule C2): scenarios when a saved payment does not cover one month of interest ----------
+// Independent reference for the interest, in BigInt paise (half up), NOT taken from the code under test.
+const refInterestP = (balance, rate) => (BigInt(Math.round(balance * 100)) * BigInt(Math.round(rate * 100)) * 2n + 120000n) / 240000n
+const refFloor = (d) => Number(refInterestP(d.balance, d.annualRatePct) + 1n) / 100
+const lifted = (debts) => debts.map((d) => (Number(BigInt(Math.round(d.minPayment * 100))) <= Number(refInterestP(d.balance, d.annualRatePct)) ? { ...d, minPayment: refFloor(d) } : d))
+const SLOW2 = [D('a', 'Slow loan', 100000, 12, 900), D('b', 'Card', 30000, 36, 1500, { estimate: true })] // interest 1000.00 and 900.00; lifted 1000.01 + 1500 = 2500.01; saved sum 2400
+
+test('L1: detection equals the engine refusal and equals the BigInt reference interest rule, over a grid', () => {
+  let n = 0
+  for (const bal of [1, 101, 1000.55, 50000, 100000, 250000.25]) for (const rate of [0, 0.01, 7, 12, 18.5, 36, 99.99, 100]) {
+    const i = refInterestP(bal, rate)
+    for (const delta of [-2n, -1n, 0n, 1n, 2n]) {
+      const pp = i + delta
+      if (pp <= 0n) continue
+      const d = D('g', 'Grid', bal, rate, Number(pp) / 100)
+      assert.strictEqual(paymentBelowInterest(d), pp <= i, `${bal} @ ${rate}% pays ${pp}p, interest ${i}p`)
+      n++
+    }
+  }
+  assert.ok(n > 150)
+})
+test('L2: the lifted payment is exactly interest + 1 paisa: strictly above interest, one paisa less is not', () => {
+  for (const bal of [1, 101, 1000.55, 50000, 100000, 250000.25]) for (const rate of [0.01, 7, 12, 18.5, 36, 99.99, 100]) {
+    const d = D('g', 'Grid', bal, rate, 0.01)
+    const i = refInterestP(bal, rate)
+    const lp = liftedPayment(d)
+    assert.strictEqual(Math.round(lp * 100), Number(i + 1n), `${bal} @ ${rate}%`)
+    assert.strictEqual(paymentBelowInterest({ ...d, minPayment: lp }), false)
+    if (i > 0n) assert.strictEqual(paymentBelowInterest({ ...d, minPayment: Number(i) / 100 }), true)
+  }
+})
+test('L3: the budget boundary: one paisa below the lifted total is refused (naming the debts), exactly at it works', () => {
+  const below = runPlanner({ debts: SLOW2, budgetText: '2500', today })
+  assert.strictEqual(below.status, 'refused'); assert.strictEqual(below.reason, 'budget-cannot-lift')
+  assert.match(below.message, /Slow loan/); assert.match(below.message, /at least ₹2,500\.01; yours is ₹2,500\.00/)
+  const at = runPlanner({ debts: SLOW2, budgetText: '2500.01', today })
+  assert.strictEqual(at.status, 'ok'); assert.strictEqual(at.minimums, 2500.01); assert.strictEqual(at.extra, 0)
+})
+test('L4: rule 1 first: a budget below the SAVED payments keeps the old refusal and its shortfall', () => {
+  const res = runPlanner({ debts: SLOW2, budgetText: '2399.99', today })
+  assert.strictEqual(res.status, 'refused'); assert.strictEqual(res.reason, 'budget-below-minimums')
+  assert.strictEqual(res.message, 'Your budget is ₹0.01 short of the required payments.')
+})
+test('L5: a blank budget asks for a budget instead of inventing one', () => {
+  const res = runPlanner({ debts: SLOW2, today })
+  assert.strictEqual(res.status, 'refused'); assert.strictEqual(res.reason, 'budget-needed-to-lift')
+  assert.match(res.message, /^Enter a monthly budget of at least ₹2,500\.01/)
+  assert.ok(!('scenarios' in res))
+})
+test('L6: the scenarios equal an independent simulation using the lifted payments; the baseline has no date, no interest and no savings', () => {
+  for (const [budget, lump] of [[2500.01, null], [3000, null], [6000, { amount: 20000, month: 3 }], [40000, null]]) {
+    const res = runPlanner({ debts: SLOW2, budgetText: String(budget), lumpAmount: lump ? String(lump.amount) : '', lumpMonth: lump ? String(lump.month) : '', today })
+    assert.strictEqual(res.status, 'ok', JSON.stringify(res))
+    const [base, av, sn] = res.scenarios
+    assert.strictEqual(base.key, 'baseline'); assert.strictEqual(base.noPlan, true); assert.strictEqual(base.paysOff, false)
+    assert.strictEqual(base.months, null); assert.strictEqual(base.endLabel, null); assert.strictEqual(base.totalInterest, null); assert.strictEqual(base.totalPaid, null); assert.deepStrictEqual(base.perDebt, [])
+    assert.match(base.text, /^At your saved payments, Slow loan does not pay off, so no payoff date or interest is shown/)
+    assert.deepStrictEqual(res.savings, { avalanche: null, snowball: null }); assert.deepStrictEqual(res.monthsSooner, { avalanche: null, snowball: null })
+    for (const sc of [av, sn]) {
+      const sim = simulate({ debts: lifted(SLOW2), budget, strategy: sc.key, lump })
+      assert.strictEqual(sc.paysOff, sim.paysOff, `${budget} ${sc.key}`)
+      assert.strictEqual(sc.months, sim.paysOff ? sim.months : null, `${budget} ${sc.key} months`)
+      assert.strictEqual(sc.totalInterest, sim.totalInterest, `${budget} ${sc.key} interest`)
+      assert.strictEqual(sc.totalPaid, sim.totalPaid, `${budget} ${sc.key} paid`)
+    }
+  }
+})
+test('L7: a fixed payment at the floor strictly reduces the debt (balance after 600 months is below the start), so the lift is never a non-paying amount', () => {
+  for (const d of [D('a', 'A', 100000, 12, 900), D('b', 'B', 250000.25, 36, 100), D('c', 'C', 1000.55, 24, 0.5), D('d', 'D', 500000, 99.99, 1)]) {
+    const lp = liftedPayment(d)
+    const alone = simulate({ debts: [{ ...d, minPayment: lp }], budget: lp, strategy: 'none' })
+    assert.ok(alone.paysOff || alone.remaining < d.balance, `${d.name}: ${alone.remaining} vs ${d.balance}`)
+  }
+})
+test('L8: the planner own snowball checks work in lift mode (they use the lifted total, so the second engine call is not refused)', () => {
+  const res = runPlanner({ debts: SLOW2, budgetText: '5000', lumpAmount: '10000', lumpMonth: '2', today })
+  assert.strictEqual(res.status, 'ok', JSON.stringify(res))
+  assert.ok(Array.isArray(res.snowballChecks) && res.snowballChecks.length === 3) // lump, budget, both
+  for (const c of res.snowballChecks) assert.strictEqual(typeof c.comparable, 'boolean')
+  assert.strictEqual(res.extra, Math.round((5000 - 2500.01) * 100) / 100)
+})
+test('L9: several below-interest debts: all are lifted, all are named; one paisa short refuses naming every one', () => {
+  const debts = [D('a', 'Alpha', 100000, 12, 900), D('b', 'Beta', 60000, 24, 1000), D('c', 'Gamma', 20000, 0, 500)]
+  // interests 1000.00 and 1200.00 -> lifted 1000.01 + 1200.01 + 500 = 2700.02
+  const ok = runPlanner({ debts, budgetText: '2700.02', today })
+  assert.strictEqual(ok.status, 'ok'); assert.strictEqual(ok.lift.debts.length, 2)
+  assert.deepStrictEqual(ok.lift.debts.map((x) => x.liftedPayment), [1000.01, 1200.01])
+  assert.match(ok.scenarios[0].text, /^At your saved payments, Alpha and Beta do not pay off/)
+  const no = runPlanner({ debts, budgetText: '2700.01', today })
+  assert.strictEqual(no.reason, 'budget-cannot-lift'); assert.match(no.message, /Alpha/); assert.match(no.message, /Beta/); assert.ok(!/Gamma/.test(no.message))
+})
+test('L10: a credit card stays an Estimate in lift mode; a set with no below-interest debt is not in lift mode at all', () => {
+  const res = runPlanner({ debts: SLOW2, budgetText: '3000', today })
+  assert.strictEqual(res.estimate, true); assert.ok(res.scenarios.every((x) => x.estimate === true))
+  const normal = runPlanner({ debts: SETS.two, today })
+  assert.strictEqual(normal.status, 'ok'); assert.strictEqual(normal.lift, null)
+  assert.strictEqual(normal.scenarios[0].noPlan, undefined); assert.strictEqual(normal.scenarios[0].paysOff, true)
+})
+test('L11: lift mode does not change its inputs, and the saved payment is reported next to the lifted one', () => {
+  const frozen = SLOW2.map((d) => Object.freeze({ ...d }))
+  const before = JSON.stringify(frozen)
+  const res = runPlanner({ debts: Object.freeze(frozen), budgetText: '3000', today })
+  assert.strictEqual(JSON.stringify(frozen), before)
+  assert.deepStrictEqual(res.lift.debts.map((x) => [x.name, x.savedPayment, x.liftedPayment, x.monthlyInterest]), [['Slow loan', 900, 1000.01, 1000]])
+  assert.strictEqual(res.lift.savedMinimums, 2400); assert.strictEqual(res.lift.liftedMinimums, 2500.01)
+})
+test('L12: random sets with below-interest debts agree with the independent simulation (budget = lifted total + random extra)', () => {
+  let seed = 20261229
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296 }
+  let lifts = 0
+  for (let t = 0; t < 120; t++) {
+    const n = 1 + Math.floor(rnd() * 3)
+    const debts = []
+    for (let k = 0; k < n; k++) {
+      const bal = Math.round((500 + rnd() * 300000) * 100) / 100
+      const rate = Math.round((rnd() * 40) * 100) / 100
+      const interest = Number(refInterestP(bal, rate)) / 100
+      const pay = rnd() < 0.5 ? Math.max(0.01, Math.round(interest * rnd() * 100) / 100) : Math.round((interest + 100 + rnd() * 5000) * 100) / 100
+      debts.push(D(`d${k}`, `Debt ${k}`, bal, rate, pay))
+    }
+    const lf = lifted(debts)
+    const need = Math.round(lf.reduce((a, d) => a + Math.round(d.minPayment * 100), 0)) / 100
+    if (lf.some((d, i) => d.minPayment !== debts[i].minPayment)) lifts++
+    const budget = Math.round((need + rnd() * 4000) * 100) / 100
+    const res = runPlanner({ debts, budgetText: String(budget), today })
+    assert.strictEqual(res.status, 'ok', `${t}: ${JSON.stringify(res).slice(0, 200)}`)
+    for (const sc of res.scenarios.slice(1)) {
+      const sim = simulate({ debts: lf, budget, strategy: sc.key })
+      assert.strictEqual(sc.paysOff, sim.paysOff, `${t} ${sc.key} paysOff`)
+      assert.strictEqual(sc.totalInterest, sim.totalInterest, `${t} ${sc.key} interest`)
+      assert.strictEqual(sc.totalPaid, sim.totalPaid, `${t} ${sc.key} paid`)
+    }
+  }
+  assert.ok(lifts >= 30, `only ${lifts} runs had a lifted debt`)
+})
+test('L15: both lift refusals state, for every lifted debt, its lifted payment as well as the saved payment, the interest and the budget needed', () => {
+  const debts = [D('a', 'Alpha', 100000, 12, 900), D('b', 'Beta', 60000, 24, 1000), D('c', 'Gamma', 20000, 0, 500)]
+  const cannot = runPlanner({ debts, budgetText: '2700.01', today }) // needs 2700.02
+  const blank = runPlanner({ debts, today })
+  for (const res of [cannot, blank]) {
+    assert.ok(res.message.includes('Alpha (saved ₹900.00, monthly interest ₹1,000.00, scenarios use ₹1,000.01)'), res.message)
+    assert.ok(res.message.includes('Beta (saved ₹1,000.00, monthly interest ₹1,200.00, scenarios use ₹1,200.01)'), res.message)
+    assert.ok(res.message.includes('₹2,700.02'), res.message) // the total budget needed
+    assert.ok(!res.message.includes('Gamma'))
+  }
+  assert.match(cannot.message, /yours is ₹2,700\.01/)
+  // the amounts in the messages are the same numbers the scenarios use
+  const ok = runPlanner({ debts, budgetText: '2700.02', today })
+  assert.deepStrictEqual(ok.lift.debts.map((x) => x.liftedPayment), [1000.01, 1200.01])
+})
+test('L14: source guard: the engine and the database are not touched by D14', () => {
+  const read = (f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const planner = read('./debtPlanner.js')
+  assert.ok(!/supabase|fetch\(|localStorage|sessionStorage|insert\(|update\(|delete\(|upsert\(/.test(planner))
+  assert.match(planner, /import \{ comparePlans, planDebts \} from '\.\/debtEngine\.js'/)
+})
+
 test('P29: a plan that cannot finish within 50 years says so, and shows no date', () => {
   const res = runPlanner({ debts: [D('x', 'Very slow', 1000000, 12, 10001)], today })
   assert.strictEqual(res.status, 'ok')
@@ -466,6 +634,16 @@ test('P36: the wording scanner itself works (it flags advice and passes numbers)
   assert.ok(!flags('For these figures, avalanche costs ₹1,200.00 less interest than snowball.'))
 })
 
+test('L13: lift-mode wording: the label, baseline line and both refusals carry the disclosures and no advice words', () => {
+  const res = runPlanner({ debts: SLOW2, budgetText: '3000', today })
+  const refused = runPlanner({ debts: SLOW2, budgetText: '2500', today })
+  const blank = runPlanner({ debts: SLOW2, today })
+  const lines = [...res.lift.debts.map(liftLabel), baselineLiftedText(res.lift.debts), baselineLiftedText([...res.lift.debts, { name: 'Other' }]), refused.message, blank.message, COPY.liftWhat]
+  for (const t of lines) for (const re of BANNED) assert.ok(!re.test(t), `${re} in ${t}`)
+  assert.match(liftLabel(res.lift.debts[0]), /^Not your saved payment: for Slow loan these scenarios use ₹1,000\.01 a month, the lowest amount above its monthly interest of ₹1,000\.00\. Your saved payment is ₹900\.00, which does not cover that interest\.$/)
+  assert.ok(!/(debt-free|paid off by|success|good news)/i.test(baselineLiftedText(res.lift.debts)))
+  assert.strictEqual(liftRefusalMessage(refused.lift, 2500), refused.message); assert.strictEqual(liftNeedsBudgetMessage(blank.lift), blank.message)
+})
 test('P37: sum of minimums is exact to the paisa', () => {
   assert.strictEqual(sumMinimums([D('a', 'A', 1, 1, 0.1), D('b', 'B', 1, 1, 0.2)]), 0.3)
   assert.strictEqual(sumMinimums(SETS.three), 16500)

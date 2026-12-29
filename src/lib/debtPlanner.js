@@ -6,10 +6,13 @@
 //   1. selectPlannerDebts: which debts can be planned, with which starting balance, and why each other debt is left out.
 //   2. parseBudget / parseLump: strict reading of what the user typed (never NaN, never a guess).
 //   3. runPlanner: calls comparePlans and turns the answer (or the refusal) into plain, advice-free sentences and dates.
+//   4. D14 (rule C2): a saved payment at or below one month of interest is lifted, for the scenarios only, to the lowest amount
+//      strictly above that interest, but only when the budget can fund it. The engine is not changed; it is called with the
+//      lifted payments. The baseline is never simulated in that case, and nothing is saved.
 //
 // Every figure is a CALCULATED scenario from the stated figures. The starting balance is PRINCIPAL ONLY: unpaid interest
 // is not included (the engine takes principal only), and the screen says so. Credit cards are estimates.
-import { comparePlans } from './debtEngine.js'
+import { comparePlans, planDebts } from './debtEngine.js'
 import { MAX_MONEY } from './debtForm.js'
 
 export const MAX_PLAN_MONTHS = 600 // the engine's own stop: 50 years
@@ -50,6 +53,7 @@ export const COPY = {
   invalidLumpAmount: 'Enter the one-time amount as a number with at most 2 decimals, above zero.',
   invalidLumpMonth: `Enter the month as a whole number from 1 to ${MAX_PLAN_MONTHS}.`,
   engineFailed: "The planner couldn't calculate these figures. Nothing is shown rather than a wrong number.",
+  liftWhat: 'Scenarios raise a saved payment that does not cover one month of interest to the lowest amount above that interest.',
 }
 
 const REASON = {
@@ -189,6 +193,52 @@ export function sumMinimums(debts) {
   return rupees(debts.reduce((a, d) => a + paise(d.minPayment), 0))
 }
 
+// ---------- D14 (rule C2): a saved payment that does not cover one month of interest ----------
+
+/** True when the ENGINE refuses this debt's payment as not above one month of interest. The engine is asked, so the answer can never differ from it. */
+export function paymentBelowInterest(d) {
+  const r = planDebts({ debts: [{ id: d.id, name: d.name, balance: d.balance, annualRatePct: d.annualRatePct, minPayment: d.minPayment }], monthlyBudget: d.minPayment, strategy: 'none' })
+  return r.ok === false && r.reason === 'minimum-below-interest'
+}
+
+/**
+ * The lowest payment (rupees) that is strictly above one month of interest on this debt, found with the engine's own rule:
+ * start at interest + 1 paisa, then confirm with the engine that this amount is accepted and one paisa less is refused.
+ * Interest never rises while the balance only falls, so a fixed payment at this floor stays above interest every month.
+ * Returns null if it cannot be settled (the caller then shows the generic failure rather than a guess).
+ */
+export function liftedPayment(d) {
+  const below = (p) => paymentBelowInterest({ ...d, minPayment: rupees(p) })
+  let c = paise(monthlyInterest(d.balance, d.annualRatePct)) + 1
+  for (let i = 0; i < 4; i++) {
+    if (below(c)) { c += 1; continue }
+    if (c > 1 && !below(c - 1)) { c -= 1; continue }
+    return rupees(c)
+  }
+  return null
+}
+
+const joinNames = (names) => (names.length <= 1 ? (names[0] || '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`)
+const clause = (i) => `${i.name} (saved ${money(i.savedPayment)}, monthly interest ${money(i.monthlyInterest)}, scenarios use ${money(i.liftedPayment)})`
+
+/** One line per lifted debt, shown above the scenarios. */
+export const liftLabel = (i) =>
+  `Not your saved payment: for ${i.name} these scenarios use ${money(i.liftedPayment)} a month, the lowest amount above its monthly interest of ${money(i.monthlyInterest)}. Your saved payment is ${money(i.savedPayment)}, which does not cover that interest.`
+
+/** The "Required payments only" scenario in lift mode: no date, no interest, no success wording. */
+export const baselineLiftedText = (items) =>
+  `At your saved payments, ${joinNames(items.map((i) => i.name))} ${items.length === 1 ? 'does' : 'do'} not pay off, so no payoff date or interest is shown for this scenario.`
+
+export const liftRefusalMessage = (lift, budget) =>
+  `Your budget cannot lift every saved payment above its monthly interest: ${lift.debts.map(clause).join('; ')}. These scenarios need a budget of at least ${money(lift.liftedMinimums)}; yours is ${money(budget)}.`
+
+export const liftNeedsBudgetMessage = (lift) =>
+  `Enter a monthly budget of at least ${money(lift.liftedMinimums)} to see scenarios. A saved payment does not cover one month of interest for: ${lift.debts.map(clause).join('; ')}. ${COPY.liftWhat}`
+
+function baselineLiftedView(items, estimate) {
+  return { key: 'baseline', label: COPY.scenarioBaseline, noPlan: true, text: baselineLiftedText(items), paysOff: false, months: null, endLabel: null, totalInterest: null, totalPaid: null, remaining: null, estimate, perDebt: [] }
+}
+
 function scenarioView(key, label, plan, debts, today, estimate) {
   const byId = new Map(debts.map((d) => [d.id, d]))
   const paysOff = plan.paysOff === true
@@ -294,9 +344,9 @@ export const warningText = (kind, amount) => {
  * @returns one of
  *   { status: 'empty' }
  *   { status: 'invalid', message }
- *   { status: 'refused', message, reason }
+ *   { status: 'refused', message, reason, lift? }   (lift is set when the refusal is about a saved payment below one month of interest)
  *   { status: 'failed', message }
- *   { status: 'ok', budget, minimums, extra, lump, estimate, scenarios: [baseline, avalanche, snowball],
+ *   { status: 'ok', budget, minimums, lift, extra, lump, estimate, scenarios: [baseline, avalanche, snowball],
  *     savings: { avalanche, snowball } (interest saved vs baseline, or null), monthsSooner: {..}, comparison,
  *     snowballChecks (each kind of added money against the same snowball plan without it), snowballWarnings (only those that cost more) }
  */
@@ -307,9 +357,32 @@ export function runPlanner({ debts, budgetText = '', lumpAmount = '', lumpMonth 
   const l = parseLump(lumpAmount, lumpMonth)
   if (!l.ok) return { status: 'invalid', message: l.message }
 
-  const minimums = sumMinimums(debts)
+  const savedMinimums = sumMinimums(debts)
+  let lift = null
+  let work = debts
+  const low = debts.filter(paymentBelowInterest)
+  if (low.length > 0) {
+    const items = []
+    for (const d of low) {
+      const lp = liftedPayment(d)
+      if (lp == null) return { status: 'failed', message: COPY.engineFailed }
+      items.push({ id: d.id, name: d.name, estimate: !!d.estimate, savedPayment: d.minPayment, liftedPayment: lp, monthlyInterest: monthlyInterest(d.balance, d.annualRatePct) })
+    }
+    const byId = new Map(items.map((i) => [i.id, i.liftedPayment]))
+    work = debts.map((d) => (byId.has(d.id) ? { ...d, minPayment: byId.get(d.id) } : d))
+    lift = { debts: items, savedMinimums, liftedMinimums: sumMinimums(work) }
+    // Rule 1 first: a typed budget below the SAVED payments is the old refusal, with its shortfall.
+    if (b.value != null && paise(b.value) < paise(savedMinimums)) {
+      const shortfall = rupees(paise(savedMinimums) - paise(b.value))
+      return { status: 'refused', reason: 'budget-below-minimums', message: refusalMessage({ reason: 'budget-below-minimums', shortfall }, debts), lift }
+    }
+    // Rule 4: the budget must fund every lifted payment. A blank budget cannot (it equals the saved payments).
+    if (b.value == null) return { status: 'refused', reason: 'budget-needed-to-lift', message: liftNeedsBudgetMessage(lift), lift }
+    if (paise(b.value) < paise(lift.liftedMinimums)) return { status: 'refused', reason: 'budget-cannot-lift', message: liftRefusalMessage(lift, b.value), lift }
+  }
+  const minimums = lift ? lift.liftedMinimums : savedMinimums
   const budget = b.value == null ? minimums : b.value
-  const input = debts.map((d) => ({ id: d.id, name: d.name, balance: d.balance, annualRatePct: d.annualRatePct, minPayment: d.minPayment }))
+  const input = work.map((d) => ({ id: d.id, name: d.name, balance: d.balance, annualRatePct: d.annualRatePct, minPayment: d.minPayment }))
 
   let cmp
   try { cmp = engine({ debts: input, monthlyBudget: budget, lumpSum: l.value || undefined }) } catch { return { status: 'failed', message: COPY.engineFailed } }
@@ -329,9 +402,9 @@ export function runPlanner({ debts, budgetText = '', lumpAmount = '', lumpMonth 
 
   const estimate = debts.some((d) => d.estimate)
   const scenarios = [
-    scenarioView('baseline', COPY.scenarioBaseline, cmp.baseline, debts, today, estimate),
-    scenarioView('avalanche', COPY.scenarioAvalanche, cmp.avalanche, debts, today, estimate),
-    scenarioView('snowball', COPY.scenarioSnowball, cmp.snowball, debts, today, estimate),
+    lift ? baselineLiftedView(lift.debts, estimate) : scenarioView('baseline', COPY.scenarioBaseline, cmp.baseline, work, today, estimate),
+    scenarioView('avalanche', COPY.scenarioAvalanche, cmp.avalanche, work, today, estimate),
+    scenarioView('snowball', COPY.scenarioSnowball, cmp.snowball, work, today, estimate),
   ]
   const [base, av, sn] = scenarios
   const saved = (s) => (base.paysOff && s.paysOff ? rupees(paise(base.totalInterest) - paise(s.totalInterest)) : null)
@@ -340,6 +413,7 @@ export function runPlanner({ debts, budgetText = '', lumpAmount = '', lumpMonth 
     status: 'ok',
     budget,
     minimums,
+    lift,
     extra: extraAmount,
     lump: l.value,
     estimate,

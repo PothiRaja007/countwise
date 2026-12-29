@@ -118,13 +118,96 @@ test('J17: a budget below the required payments is refused with the shortfall; t
   expect(body).not.toMatch(/NaN|Infinity|undefined/)
 })
 
-test('J17: a monthly payment that does not cover one month of interest is refused, naming the debt', async ({ app, page }) => {
+// D14 (rule C2). Education loan's saved payment is set to 1,000, below its month of interest (1,979.17). The scenarios then use
+// 1,979.18 for it (interest + 1 paisa). Saved payments add up to 7,000; with the lift they add up to 7,979.18.
+// Expected figures come from an independent integer simulation (BigInt paise), not from the planner under test:
+//   budget 10,000: avalanche 49 months, interest 1,06,138.40; snowball 50 months, interest 1,13,520.19.
+async function openLowPayment(app, page) {
   await app.open('/debts', SEED)
   await page.evaluate(() => window.__e2e.mutate('debts', 'd1', { monthly_payment: 1000 }))
   await app.go('/'); await app.go('/debts')
   await tab(page, 'Planner').click()
-  await expect(page.getByTestId('planner-message')).toContainText("The monthly payment for Education loan (₹1,000.00) does not cover one month's interest (₹1,979.17), so this debt would never pay off.")
+  await expect(planner(page)).toBeVisible()
+}
+
+test('J17: a saved payment below one month of interest, with no budget typed, asks for a budget and names the debt (D14)', async ({ app, page }) => {
+  await openLowPayment(app, page)
+  const msg = page.getByTestId('planner-message')
+  await expect(msg).toContainText('Enter a monthly budget of at least ₹7,979.18 to see scenarios.')
+  await expect(msg).toContainText('Education loan (saved ₹1,000.00, monthly interest ₹1,979.17, scenarios use ₹1,979.18)')
   await expect(page.getByTestId('planner-results')).toHaveCount(0)
+  expect(await page.locator('body').innerText()).not.toMatch(/NaN|Infinity|undefined|never pay off/)
+})
+
+test('J17: with a saved payment below interest, a budget under the saved payments keeps the old shortfall refusal; one that cannot fund the lift names the debt (D14)', async ({ app, page }) => {
+  await openLowPayment(app, page)
+  await plan(page, { budget: '6000' })
+  await expect(page.getByTestId('planner-message')).toHaveText('Your budget is ₹1,000.00 short of the required payments.')
+  await plan(page, { budget: '7500' })
+  const msg = page.getByTestId('planner-message')
+  await expect(msg).toContainText('Your budget cannot lift every saved payment above its monthly interest')
+  await expect(msg).toContainText('Education loan (saved ₹1,000.00, monthly interest ₹1,979.17, scenarios use ₹1,979.18)')
+  await expect(msg).toContainText('at least ₹7,979.18; yours is ₹7,500.00')
+  await plan(page, { budget: '7979.17' })
+  await expect(page.getByTestId('planner-message')).toContainText('yours is ₹7,979.17')
+  await expect(page.getByTestId('planner-results')).toHaveCount(0)
+  await plan(page, { budget: '7979.18' })
+  await expect(page.getByTestId('planner-message')).toHaveCount(0)
+  await expect(page.getByTestId('planner-results')).toBeVisible()
+})
+
+test('J17: a budget that can fund the lift shows labelled scenarios, and the baseline has no date or interest (D14)', async ({ app, page }) => {
+  await openLowPayment(app, page)
+  await plan(page, { budget: '10000' })
+  await expect(page.getByTestId('planner-results')).toBeVisible()
+  // the label, naming the saved payment, the amount used and the interest
+  const note = page.getByTestId('planner-lift-note')
+  await expect(note).toBeVisible()
+  await expect(page.getByTestId('planner-lift-item')).toHaveCount(1)
+  await expect(note).toHaveText('Not your saved payment: for Education loan these scenarios use ₹1,979.18 a month, the lowest amount above its monthly interest of ₹1,979.17. Your saved payment is ₹1,000.00, which does not cover that interest.')
+  await expect(page.getByTestId('planner-debt').filter({ hasText: 'Education loan' }).getByTestId('planner-lifted')).toContainText('scenarios use ₹1,979.18')
+  await expect(page.getByTestId('planner-debt').filter({ hasText: 'Bike loan' }).getByTestId('planner-lifted')).toHaveCount(0)
+  // the baseline (shown first): no date, no interest, no totals, no success wording
+  await expect(sc(page, 'baseline').getByTestId('scenario-baseline-result')).toHaveText('At your saved payments, Education loan does not pay off, so no payoff date or interest is shown for this scenario.')
+  await expect(sc(page, 'baseline')).not.toContainText(/Total interest|Total paid|Debt-free in \d|\b(19|20)\d\d\)/)
+  await expect(page.getByTestId('planner-stat-months')).toContainText('Not at saved payments')
+  await expect(page.getByTestId('planner-stat-interest')).toContainText('Not shown')
+  await expect(page.getByTestId('planner-stat-required')).toContainText('Payments used')
+  await expect(page.getByTestId('planner-stat-required')).toContainText('₹7,979.18')
+  await expect(page.getByTestId('planner-stat-required')).toContainText('Saved payments: ₹7,000.00')
+  // no order is claimed for a baseline that was not calculated: no rank, no "Cleared first"
+  await expect(page.getByText('Cleared first')).toHaveCount(0)
+  // avalanche and snowball match the independent simulation
+  await page.getByTestId('planner-pick-avalanche').click()
+  await expect(sc(page, 'avalanche').getByTestId('scenario-avalanche-result')).toContainText('Debt-free in 49 months')
+  await expect(sc(page, 'avalanche')).toContainText('Total interest: ₹1,06,138.40')
+  await expect(page.getByText('Cleared first')).toHaveCount(1)
+  await expect(sc(page, 'avalanche').getByTestId('scenario-avalanche-saving')).toHaveCount(0) // no comparison with a baseline that was not calculated
+  await page.getByTestId('planner-pick-snowball').click()
+  await expect(sc(page, 'snowball').getByTestId('scenario-snowball-result')).toContainText('Debt-free in 50 months')
+  await expect(sc(page, 'snowball')).toContainText('Total interest: ₹1,13,520.19')
+  await expect(page.getByTestId('planner-comparison')).toHaveText('For these figures, avalanche costs ₹7,381.79 less interest than snowball.')
+  // the label stays visible whichever scenario is chosen; the credit card keeps its Estimate label; the principal-only note stays
+  await expect(note).toBeVisible()
+  await expect(page.getByTestId('planner-estimate')).toBeVisible()
+  await expect(page.getByTestId('planner-principal-only')).toBeVisible()
+  await expect(page.getByTestId('planner-basis')).toContainText('Not financial advice')
+})
+
+test('J17: at exactly the lifted total the whole budget is used and nothing more is claimed; the page has no advice wording, no NaN, and writes nothing (D14)', async ({ app, page }) => {
+  await openLowPayment(app, page)
+  await plan(page, { budget: '7979.18' })
+  await page.getByTestId('planner-pick-avalanche').click()
+  await expect(sc(page, 'avalanche').getByTestId('scenario-avalanche-result')).toContainText('Debt-free in 69 months') // independent simulation: 69 months
+  await expect(sc(page, 'avalanche')).toContainText('Total interest: ₹1,63,625.67')
+  await expect(page.getByTestId('planner-summary')).not.toContainText('more than')
+  const text = await planner(page).innerText()
+  for (const re of BANNED) expect(text, `advice wording ${re}`).not.toMatch(re)
+  expect(text).not.toMatch(/NaN|Infinity|undefined|never pay off/)
+  expect(await app.writes()).toEqual([])
+  await page.reload()
+  await tab(page, 'Planner').click()
+  await expect(page.getByTestId('planner-budget')).toHaveValue('')
 })
 
 test('J17: a plan that cannot finish within 50 years says so and shows no date', async ({ app, page }) => {
